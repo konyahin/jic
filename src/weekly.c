@@ -115,6 +115,15 @@ static ptrdiff_t count(Lines lines, int32_t kind)
     return n;
 }
 
+static _Bool donetoday(Lines lines, int32_t today)
+{
+    for (ptrdiff_t i = 0; i < lines.len; i++) {
+        Line l = lines.data[i];
+        if (l.kind==DONE && l.day==today) return 1;
+    }
+    return 0;
+}
+
 // Free -> taken -> done -> free.
 static void cycle(Line *l, int32_t today)
 {
@@ -233,7 +242,8 @@ static void render(Week *w, _Bool rolling)
         {"MON", 3}, {"TUE", 3}, {"WED", 3}, {"THU", 3},
         {"FRI", 3}, {"SAT", 3}, {"SUN", 3},
     };
-    put(width-2, 0, FG|TB_BOLD, BG, upper[w->today]);
+    uintattr_t color = donetoday(w->lines, w->today) ? ACID : MUTED;
+    put(width-2, 0, color|TB_BOLD, BG, upper[w->today]);
     for (int32_t x = 1; x <= width; x++) {
         tb_set_cell(x, 1, 0x2501, MUTED, BG);  // ━
     }
