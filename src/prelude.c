@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -263,6 +264,7 @@ static void flush(Out *out)
 {
     for (ptrdiff_t off = 0; !(out->flags & OUT_ERR) && off < out->len;) {
         ssize_t r = write(out->fd, out->buf+off, (size_t)(out->len-off));
+        if (r < 0 && errno == EINTR) continue;  // termbox2 catches SIGWINCH
         if (r < 1) {
             out->flags |= OUT_ERR;
         } else {
@@ -303,6 +305,21 @@ static void appendi64(Out *out, int64_t x)
         *--beg = '-';
     }
     append(out, span(beg, end));
+}
+
+// splitmix64
+static uint64_t rand64(uint64_t *rng)
+{
+    uint64_t z = *rng += 0x9e3779b97f4a7c15u;
+    z = (z ^ z>>30) * 0xbf58476d1ce4e5b9u;
+    z = (z ^ z>>27) * 0x94d049bb133111ebu;
+    return z ^ z>>31;
+}
+
+static ptrdiff_t randint(uint64_t *rng, ptrdiff_t n)  // [0, n)
+{
+    assert(n > 0 && (uint64_t)n <= 0xffffffff);
+    return (ptrdiff_t)(((rand64(rng)>>32) * (uint64_t)n) >> 32);
 }
 
 #ifdef PRELUDE_TEST
@@ -418,20 +435,6 @@ static void loadtest(Arena scratch)
             assert(!r.ok && r.full && small.beg == mark);
         }
     }
-}
-
-// splitmix64
-static uint64_t rand64(uint64_t *rng)
-{
-    uint64_t z = *rng += 0x9e3779b97f4a7c15u;
-    z = (z ^ z>>30) * 0xbf58476d1ce4e5b9u;
-    z = (z ^ z>>27) * 0x94d049bb133111ebu;
-    return z ^ z>>31;
-}
-
-static ptrdiff_t randint(uint64_t *rng, ptrdiff_t n)
-{
-    return (ptrdiff_t)(((rand64(rng)>>32) * (uint64_t)n) >> 32);
 }
 
 static ParsedI32 parsei32_ref(Str s)
