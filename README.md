@@ -8,6 +8,7 @@ A home for small terminal utilities. Built for [iSH](https://ish.app)
 - `try`: scratch pad for trying out ideas.
 - `reader FILE`: pager for text files; `n` and `p` turn pages, `q` quits.
 - `weekly`: this week's chores, taken by hand or by a roll; see below.
+- `habits`: daily habits, toggled by letter; see below.
 
 ## Build
 
@@ -79,6 +80,47 @@ export WEEKLY_DIR=/mnt/icloud/weekly
 Every change is saved at once through a temporary file and `rename`, without
 `fsync`. There is no locking: the last save wins over a hand edit made
 meanwhile.
+
+## habits
+
+```
+ HABITS  2026-12-24  01/02         TODAY
+ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+   a ■ exercise
+   b · reading
+
+   c · smoking
+   d ■ alcohol
+
+ a-d toggle · p/n day · q quit
+```
+
+A letter toggles its habit. Good habits come first, then bad ones; the
+counter is good habits done, and turns green when all of them are. Up to 23
+habits get keys, `a`-`z` without `n`, `p` and `q`. `p`/`n` or the arrows go
+one day back and forward, never past the day `habits` started on. `q`, Esc,
+`^C` and `^D` quit.
+
+The day file is `$HABITS_DIR/YYYY-MM-DD.md`. Today's is created at start as
+`# YYYY-MM-DD` and then a copy of `$HABITS_DIR/template`. A past day with no
+file is shown from the template, marked `NEW`, and written only once
+something in it is toggled. One habit is one line:
+
+```
+- good habit, not done
++ good habit, done
+! bad habit, not done
+* bad habit, done (a lapse)
+```
+
+Every other line is kept byte for byte, so day files can be edited by hand.
+The file is never reordered.
+
+`HABITS_DIR` defaults to `$HOME/.local/share/habits`; the directory must
+exist. Set `TZ` as for weekly. Saving works the same: each toggle is written
+at once through a temporary file and `rename`, without `fsync`, with no
+locking.
 
 ## License
 
