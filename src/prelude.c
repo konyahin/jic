@@ -1,4 +1,7 @@
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -123,6 +126,35 @@ static Str concat(Arena *a, Str head, Str tail)
     }
     head.len += copy(a, tail).len;
     return head;
+}
+
+// "z strings" are a Str with a NUL at data[len], for syscalls.
+static Str zstr(Arena *a, Str s)
+{
+    s = concat(a, s, S("\0"));
+    s.len--;
+    return s;
+}
+
+// Count UTF-8 lead bytes.
+static ptrdiff_t ulen(Str s)
+{
+    ptrdiff_t n = 0;
+    for (ptrdiff_t i = 0; i < s.len; i++) {
+        n += ((unsigned char)s.data[i] & 0xc0) != 0x80;
+    }
+    return n;
+}
+
+// The first n codepoints of s.
+static Str prefix(Str s, ptrdiff_t n)
+{
+    ptrdiff_t i = 0;
+    for (; i < s.len; i++) {
+        if (((unsigned char)s.data[i] & 0xc0) != 0x80 && n-- == 0) break;
+    }
+    s.len = i;
+    return s;
 }
 
 // Any struct {T *data; ptrdiff_t len; ptrdiff_t cap;}.
@@ -293,6 +325,61 @@ static void append(Out *out, Str s)
     }
 }
 
+typedef struct {
+    Str   data;
+    char *why;      // null on success
+    _Bool missing;
+} File;
+
+static File load(Str path, Arena *perm)
+{
+    File    r  = {0};
+    int32_t fd = open(path.data, O_RDONLY);
+    if (fd < 0) {
+        r.missing = errno == ENOENT;
+        r.why     = strerror(errno);
+        return r;
+    }
+    Loaded f = loadfd(perm, fd);
+    if (!f.ok) r.why = f.full ? "file too large" : strerror(errno);
+    close(fd);
+    r.data = f.data;
+    return r;
+}
+
+// Both paths are z strings. Publish only after all writes and close succeed.
+static int32_t finishsave(Str path, Str tmp, Out out)
+{
+    flush(&out);
+    int32_t err = 0;
+    if (out.flags & OUT_ERR) err = errno ? errno : EIO;
+    if (close(out.fd) && !err) err = errno;
+    if (!err && rename(tmp.data, path.data)) err = errno;
+    if (err) unlink(tmp.data);
+    return err;
+}
+
+static int32_t save(Str path, Str tmp, Str data)
+{
+    int32_t fd = open(tmp.data, O_WRONLY|O_CREAT|O_TRUNC, 0666);
+    if (fd < 0) return errno;
+    Out out = {0};
+    out.buf = data.data;
+    out.cap = data.len;
+    out.len = data.len;
+    out.fd  = fd;
+    errno = 0;
+    return finishsave(path, tmp, out);
+}
+
+// Returns 0 or an errno.
+static int32_t isdir(char *path)
+{
+    struct stat st;
+    if (stat(path, &st)) return errno;
+    return S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
+}
+
 static void appendi64(Out *out, int64_t x)
 {
     char  tmp[32];
@@ -324,7 +411,6 @@ static ptrdiff_t randint(uint64_t *rng, ptrdiff_t n)  // [0, n)
 }
 
 #ifdef PRELUDE_TEST
-#include <stdio.h>
 
 typedef struct {
     Str      *data;

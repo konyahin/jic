@@ -42,19 +42,23 @@ and defines its own `main`, which sets up the arenas it needs. Add `NAME` to
  WEEKLY  2026-W52  04/12            THU
  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-   mon ■ reading
- ▸     · chess
-   thu ? boxing
-   sun ? gym
+   a mon ■ reading
+ ▸ b     · chess
+   c thu ? boxing
+   d sun ? gym
 
  enter take · r roll · q quit
 ```
 
-`■` is done, `?` is taken, `·` is free. `j`/`k` or the arrows move. `enter`
-takes a free chore for today, then marks it done; `n` steps back. `r` rolls
-a random free chore, any key skips the animation. `q`, Esc, `^C` and `^D`
-quit. A chore keeps the day it was taken for, unless it is done before that
-day: then it gets today.
+Press a chore's letter to cycle through free (`·`), taken for today (`?`),
+done (`■`) and back to free. The first 22 chores get letters in file order,
+`a`–`z` except `n`, `p`, `q` and `r`. Case doesn't matter. A chore keeps the
+day it was taken for unless completed early, in which case it gets today.
+
+`r` highlights a random free chore. Any key skips the animation. Once it
+stops, `enter` takes the highlighted chore, `r` rolls again and a chore's
+letter clears the highlight and cycles that chore. `q`, Esc, `^C` and `^D`
+quit.
 
 The week file is `$WEEKLY_DIR/YYYY-Www` (ISO 8601 week), created as a copy
 of `$WEEKLY_DIR/template`. One line is one chore:
@@ -97,8 +101,8 @@ meanwhile.
 ```
 
 A letter toggles its habit. Good habits come first, then bad ones; the
-counter is good habits done, and turns green when all of them are. Up to 23
-habits get keys, `a`-`z` without `n`, `p` and `q`. `p`/`n` or the arrows go
+counter is good habits done, and turns green when all of them are. Up to 22
+habits get keys, `a`-`z` except `n`, `p`, `q` and `r`. `p`/`n` or the arrows go
 one day back and forward, never past the day `habits` started on. `q`, Esc,
 `^C` and `^D` quit.
 

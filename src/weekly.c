@@ -5,6 +5,7 @@
 
 #include "../vendor/termbox2.h"
 #include "prelude.c"
+#include "tui.c"
 #include <time.h>
 
 // ---- Week model ---------------------------------------------------------
@@ -114,42 +115,20 @@ static ptrdiff_t count(Lines lines, int32_t kind)
     return n;
 }
 
-// free -> pending -> done. Returns whether the line changed.
-static _Bool forward(Line *l, int32_t today)
+// Free -> taken -> done -> free.
+static void cycle(Line *l, int32_t today)
 {
     switch (l->kind) {
     case FREE:    l->kind = PENDING;
                   l->day  = today;
-                  return 1;
+                  break;
     case PENDING: l->kind = DONE;
-                  if (l->day > today) l->day = today;  // done ahead of its day
-                  return 1;
+                  if (l->day > today) l->day = today;
+                  break;
+    case DONE:    l->kind = FREE;
+                  l->day  = 0;
+                  break;
     }
-    return 0;
-}
-
-// done -> pending -> free. Returns whether the line changed.
-static _Bool backward(Line *l)
-{
-    switch (l->kind) {
-    case DONE:    l->kind = PENDING;
-                  return 1;
-    case PENDING: l->kind = FREE;
-                  return 1;
-    }
-    return 0;
-}
-
-// The first chore due by today, else the first free one, else the top.
-static ptrdiff_t startline(Lines lines, int32_t today)
-{
-    ptrdiff_t first = -1;
-    for (ptrdiff_t i = 0; i < lines.len; i++) {
-        Line l = lines.data[i];
-        if (l.kind==PENDING && l.day<=today) return i;
-        if (l.kind==FREE && first<0) first = i;
-    }
-    return first<0 ? 0 : first;
 }
 
 // The k-th free line, counting from 0.
@@ -167,7 +146,7 @@ static ptrdiff_t nthfree(Lines lines, ptrdiff_t k)
 // free line or not free at all.
 static ptrdiff_t pickfree(Lines lines, uint64_t *rng, ptrdiff_t nfree, ptrdiff_t avoid)
 {
-    _Bool     skip = lines.data[avoid].kind==FREE && nfree>1;
+    _Bool     skip = avoid>=0 && lines.data[avoid].kind==FREE && nfree>1;
     ptrdiff_t k    = randint(rng, nfree-skip);
     ptrdiff_t i    = nthfree(lines, k);
     return skip && i>=avoid ? nthfree(lines, k+1) : i;  // step over avoid
@@ -175,50 +154,19 @@ static ptrdiff_t pickfree(Lines lines, uint64_t *rng, ptrdiff_t nfree, ptrdiff_t
 
 // ---- Files --------------------------------------------------------------
 
-// "z strings" are a Str with a NUL at data[len], for syscalls.
-static Str zstr(Arena *a, Str s)
-{
-    s = concat(a, s, S("\0"));
-    s.len--;
-    return s;
-}
-
 typedef struct {
     Lines     lines;
     Str       name;    // "2026-W45"
     Str       path;    // z string
     Str       tmp;     // z string
-    Out       file;    // fd is set by save()
+    Out       file;    // fd is set by saveweek()
     uint64_t  rng;
-    ptrdiff_t cursor;
-    ptrdiff_t top;     // first line on screen
+    ptrdiff_t picked;  // rolled line, -1 if none
     int32_t   today;   // 0 = mon
 } Week;
 
-typedef struct {
-    Str   data;
-    char *why;      // null on success
-    _Bool missing;
-} File;
-
-static File load(Str path, Arena *perm)
-{
-    File    r  = {0};
-    int32_t fd = open(path.data, O_RDONLY);
-    if (fd < 0) {
-        r.missing = errno == ENOENT;
-        r.why     = strerror(errno);
-        return r;
-    }
-    Loaded f = loadfd(perm, fd);
-    if (!f.ok) r.why = f.full ? "file too large" : strerror(errno);
-    close(fd);
-    r.data = f.data;
-    return r;
-}
-
 // Writes tmp, then renames it over path. Returns 0 or an errno.
-static int32_t save(Week *w)
+static int32_t saveweek(Week *w)
 {
     int32_t fd = open(w->tmp.data, O_WRONLY|O_CREAT|O_TRUNC, 0666);
     if (fd < 0) return errno;
@@ -227,78 +175,15 @@ static int32_t save(Week *w)
     w->file.flags = 0;
     errno = 0;
     serialize(&w->file, w->lines);
-    flush(&w->file);
-    int32_t err = 0;
-    if (w->file.flags & OUT_ERR) err = errno ? errno : EIO;
-    if (close(fd) && !err) err = errno;
-    if (!err && rename(w->tmp.data, w->path.data)) err = errno;
-    if (err) unlink(w->tmp.data);
-    return err;
-}
-
-// Returns 0 or an errno.
-static int32_t isdir(char *path)
-{
-    struct stat st;
-    if (stat(path, &st)) return errno;
-    return S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
+    return finishsave(w->path, w->tmp, w->file);
 }
 
 // ---- Screen -------------------------------------------------------------
 
-enum {
-    BG    = 0x0a0d10,
-    PANEL = 0x181c20,  // under the cursor
-    FG    = 0xe7ece8,
-    DIM   = 0x8b969b,
-    MUTED = 0x56636b,
-    ACID  = 0xc9ff3d,  // done
-    CYAN  = 0x2ad6ff,  // what the keys act on
-};
-
-enum { HEAD = 3, FOOT = 2 };  // rows around the list
-
-static ptrdiff_t ulen(Str s)
+static void drawline(int32_t y, int32_t width, char key, Line l, _Bool picked, int32_t today)
 {
-    ptrdiff_t n = 0;
-    for (ptrdiff_t i = 0; i < s.len; i++) {
-        n += ((unsigned char)s.data[i] & 0xc0) != 0x80;
-    }
-    return n;
-}
-
-// The first n codepoints of s.
-static Str prefix(Str s, ptrdiff_t n)
-{
-    ptrdiff_t i = 0;
-    for (; i < s.len; i++) {
-        if (((unsigned char)s.data[i] & 0xc0) != 0x80 && n-- == 0) break;
-    }
-    return span(s.data, s.data+i);
-}
-
-// Returns the column after the text.
-static int32_t put(int32_t x, int32_t y, uintattr_t fg, uintattr_t bg, Str s)
-{
-    tb_printf(x, y, fg, bg, "%.*s", (int)s.len, s.data);
-    return x + (int32_t)ulen(s);
-}
-
-// The top line that keeps the cursor among the visible rows and leaves no
-// empty rows while lines are hidden above.
-static ptrdiff_t scroll(ptrdiff_t top, ptrdiff_t cursor, ptrdiff_t rows, ptrdiff_t len)
-{
-    if (top > len-rows)      top = len - rows;
-    if (top < 0)             top = 0;
-    if (top > cursor)        top = cursor;
-    if (top < cursor-rows+1) top = cursor - rows + 1;
-    return top;
-}
-
-static void drawline(int32_t y, int32_t width, Line l, _Bool cursor, int32_t today)
-{
-    uintattr_t bg   = cursor ? PANEL : BG;
-    uintattr_t bold = cursor ? TB_BOLD : 0;
+    uintattr_t bg   = picked ? PANEL : BG;
+    uintattr_t bold = picked ? TB_BOLD : 0;
     uintattr_t tag  = MUTED;
     uintattr_t fg   = FG;
     Str        mark = S("·");
@@ -313,29 +198,23 @@ static void drawline(int32_t y, int32_t width, Line l, _Bool cursor, int32_t tod
                   break;
     }
 
-    for (int32_t x = 1; cursor && x <= width; x++) {
+    for (int32_t x = 1; picked && x <= width; x++) {
         tb_set_cell(x, y, ' ', FG, bg);
     }
-    if (cursor) put(1, y, CYAN, bg, S("▸"));
+    if (picked) put(1, y, CYAN, bg, S("▸"));
+    if (key) tb_set_cell(3, y, (unsigned char)key, CYAN, bg);
     if (l.kind != FREE) {
-        put(3, y, l.kind==DONE ? DIM : tag, bg, daynames[l.day]);
+        put(5, y, l.kind==DONE ? DIM : tag, bg, daynames[l.day]);
     }
-    put(7, y, tag, bg, mark);
+    put(9, y, tag, bg, mark);
 
-    ptrdiff_t cols = width - 8;
+    ptrdiff_t cols = width - 10;
     if (ulen(l.text) <= cols) {
-        put(9, y, fg|bold, bg, l.text);
+        put(11, y, fg|bold, bg, l.text);
     } else {
-        int32_t x = put(9, y, fg|bold, bg, prefix(l.text, cols-1));
+        int32_t x = put(11, y, fg|bold, bg, prefix(l.text, cols-1));
         put(x, y, fg|bold, bg, S("…"));
     }
-}
-
-static int32_t hint(int32_t x, int32_t y, Str key, Str what)
-{
-    if (x > 1) x = put(x, y, MUTED, BG, S(" · "));
-    x = put(x, y, CYAN, BG, key);
-    return put(x+1, y, DIM, BG, what);
 }
 
 static void render(Week *w, _Bool rolling)
@@ -344,7 +223,7 @@ static void render(Week *w, _Bool rolling)
     width = width<29 ? 29 : width>64 ? 64 : width;
     ptrdiff_t rows = tb_height() - HEAD - FOOT;
     if (rows < 1) rows = 1;
-    w->top = scroll(w->top, w->cursor, rows, w->lines.len);
+    ptrdiff_t top = w->picked >= rows ? w->picked - rows + 1 : 0;
 
     tb_clear();
     put(1, 0, FG|TB_BOLD, BG, S("WEEKLY"));
@@ -360,33 +239,24 @@ static void render(Week *w, _Bool rolling)
     }
 
     int32_t y = HEAD;
-    for (ptrdiff_t i = w->top; i < w->lines.len && i-w->top < rows; i++) {
-        drawline(y++, width, w->lines.data[i], i==w->cursor, w->today);
+    for (ptrdiff_t i = top; i < w->lines.len && i-top < rows; i++) {
+        drawline(y++, width, i<NKEYS ? keys[i] : 0, w->lines.data[i],
+                 i==w->picked, w->today);
     }
 
     y++;
     if (rolling) {
         hint(1, y, S("any key"), S("skip"));
     } else {
-        int32_t x    = 1;
-        _Bool   roll = count(w->lines, FREE) > 0;
-        switch (w->lines.data[w->cursor].kind) {
-        case FREE:    x = hint(x, y, S("enter"), S("take"));
-                      break;
-        case PENDING: x = hint(x, y, S("enter"), S("done"));
-                      x = hint(x, y, S("n"), S("release"));
-                      roll = 0;  // still works, but the row has no room
-                      break;
-        case DONE:    x = hint(x, y, S("n"), S("undo"));
-                      break;
-        }
-        if (roll) x = hint(x, y, S("r"), S("roll"));
+        int32_t x = w->picked >= 0 ? hint(1, y, S("enter"), S("take"))
+                                   : keyhint(y, w->lines.len, S("cycle"));
+        if (count(w->lines, FREE)) x = hint(x, y, S("r"), S("roll"));
         hint(x, y, S("q"), S("quit"));
     }
     tb_present();
 }
 
-// Runs the cursor over free lines, slowing down onto the chosen one. A key
+// Moves the highlight over free lines, slowing down onto the chosen one. A key
 // cuts it short and is used up.
 static void roll(Week *w)
 {
@@ -396,18 +266,18 @@ static void roll(Week *w)
 
     // Built backwards, so no two neighbours are the same.
     ptrdiff_t seq[N+1];
-    seq[N] = pickfree(w->lines, &w->rng, nfree, w->cursor);
+    seq[N] = pickfree(w->lines, &w->rng, nfree, w->picked);
     for (ptrdiff_t i = N-1; i >= 0; i--) {
         seq[i] = pickfree(w->lines, &w->rng, nfree, seq[i+1]);
     }
     for (int32_t k = 0; nfree > 1 && k < N; k++) {
-        w->cursor = seq[k];
+        w->picked = seq[k];
         render(w, 1);
         struct tb_event ev = {0};
         int32_t ms = 24 + 260*k*k*k/(N*N*N);  // ~1.3 s in all
         if (tb_peek_event(&ev, ms) == TB_OK && ev.type == TB_EVENT_KEY) break;
     }
-    w->cursor = seq[N];
+    w->picked = seq[N];
 }
 
 // ---- Application --------------------------------------------------------
@@ -421,29 +291,6 @@ static int32_t fail(Out *err, Str what, char *why)
     append(err, S("\n"));
     flush(err);
     return 1;
-}
-
-enum { KEY_OTHER, KEY_UP, KEY_DOWN, KEY_FORWARD, KEY_BACKWARD, KEY_ROLL, KEY_QUIT };
-
-static int32_t decode(struct tb_event ev)
-{
-    if (ev.type != TB_EVENT_KEY) return KEY_OTHER;
-    switch (ev.ch) {
-    case 'k': case 'K': return KEY_UP;
-    case 'j': case 'J': return KEY_DOWN;
-    case 'n': case 'N': return KEY_BACKWARD;
-    case 'r': case 'R': return KEY_ROLL;
-    case 'q': case 'Q': return KEY_QUIT;
-    }
-    switch (ev.key) {
-    case TB_KEY_ARROW_UP:   return KEY_UP;
-    case TB_KEY_ARROW_DOWN: return KEY_DOWN;
-    case TB_KEY_ENTER:      return KEY_FORWARD;
-    case TB_KEY_ESC:
-    case TB_KEY_CTRL_C:
-    case TB_KEY_CTRL_D:     return KEY_QUIT;
-    }
-    return KEY_OTHER;
 }
 
 // Takes no arena: alloc_ aborts when full, which would leave the terminal
@@ -461,28 +308,26 @@ static int32_t run(Week *w, Out *err)
             return fail(err, S("terminal"), strerror(e));
         }
 
-        Line *l       = w->lines.data + w->cursor;
-        _Bool changed = 0;
-        switch (decode(ev)) {
-        case KEY_UP:       if (w->cursor > 0) w->cursor--;
-                           break;
-        case KEY_DOWN:     if (w->cursor < w->lines.len-1) w->cursor++;
-                           break;
-        case KEY_FORWARD:  changed = forward(l, w->today);
-                           break;
-        case KEY_BACKWARD: changed = backward(l);
-                           break;
-        case KEY_ROLL:     roll(w);
-                           break;
-        case KEY_QUIT:     tb_shutdown();
-                           return 0;
+        int32_t key = decode(ev);
+        if (key == KEY_QUIT) {
+            tb_shutdown();
+            return 0;
         }
-        if (changed) {
-            int32_t e = save(w);
-            if (e) {
-                tb_shutdown();
-                return fail(err, w->path, strerror(e));
-            }
+        if (key == KEY_ROLL) {
+            roll(w);
+            continue;
+        }
+        ptrdiff_t i = key - KEY_ITEM;
+        if (key == KEY_ENTER) i = w->picked;
+        if (key == KEY_ENTER || (ev.type == TB_EVENT_KEY && ev.ch)) {
+            w->picked = -1;
+        }
+        if (i < 0 || i >= w->lines.len) continue;
+        cycle(w->lines.data+i, w->today);
+        int32_t e = saveweek(w);
+        if (e) {
+            tb_shutdown();
+            return fail(err, w->path, strerror(e));
         }
     }
 }
@@ -551,7 +396,7 @@ int main(int argc, char **argv)
     }
     if (!p.lines.len) return fail(&err, source, "empty");
     w.lines  = p.lines;
-    w.cursor = startline(w.lines, w.today);
+    w.picked = -1;
     w.file   = newout(perm, 1<<12, -1);
 
     int32_t r = tb_init();
@@ -560,7 +405,7 @@ int main(int argc, char **argv)
     tb_set_clear_attrs(FG, BG);
 
     if (create) {
-        e = save(&w);
+        e = saveweek(&w);
         if (e) {
             tb_shutdown();
             return fail(&err, w.path, strerror(e));

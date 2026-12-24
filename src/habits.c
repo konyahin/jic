@@ -5,6 +5,7 @@
 
 #include "../vendor/termbox2.h"
 #include "prelude.c"
+#include "tui.c"
 #include <time.h>
 
 // ---- Day model ----------------------------------------------------------
@@ -141,64 +142,6 @@ static Str shiftday(Str date, int32_t n, Arena *a)
 
 // ---- Files --------------------------------------------------------------
 
-// "z strings" are a Str with a NUL at data[len], for syscalls.
-static Str zstr(Arena *a, Str s)
-{
-    s = concat(a, s, S("\0"));
-    s.len--;
-    return s;
-}
-
-typedef struct {
-    Str   data;
-    char *why;      // null on success
-    _Bool missing;
-} File;
-
-static File load(Str path, Arena *perm)
-{
-    File    r  = {0};
-    int32_t fd = open(path.data, O_RDONLY);
-    if (fd < 0) {
-        r.missing = errno == ENOENT;
-        r.why     = strerror(errno);
-        return r;
-    }
-    Loaded f = loadfd(perm, fd);
-    if (!f.ok) r.why = f.full ? "file too large" : strerror(errno);
-    close(fd);
-    r.data = f.data;
-    return r;
-}
-
-// Writes data to tmp, then renames it over path. Returns 0 or an errno.
-static int32_t save(Str path, Str tmp, Str data)
-{
-    int32_t fd = open(tmp.data, O_WRONLY|O_CREAT|O_TRUNC, 0666);
-    if (fd < 0) return errno;
-    Out out = {0};
-    out.buf = data.data;
-    out.cap = data.len;
-    out.len = data.len;
-    out.fd  = fd;
-    errno = 0;
-    flush(&out);
-    int32_t err = 0;
-    if (out.flags & OUT_ERR) err = errno ? errno : EIO;
-    if (close(fd) && !err) err = errno;
-    if (!err && rename(tmp.data, path.data)) err = errno;
-    if (err) unlink(tmp.data);
-    return err;
-}
-
-// Returns 0 or an errno.
-static int32_t isdir(char *path)
-{
-    struct stat st;
-    if (stat(path, &st)) return errno;
-    return S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
-}
-
 typedef struct {
     Str    date;   // inside path
     Str    path;   // z string
@@ -240,48 +183,6 @@ static char *loadday(Day *d, Str dir, Str date, Arena *perm, Str *where)
 
 // ---- Screen -------------------------------------------------------------
 
-enum {
-    BG    = 0x0a0d10,
-    FG    = 0xe7ece8,
-    DIM   = 0x8b969b,
-    MUTED = 0x56636b,
-    ACID  = 0xc9ff3d,  // done
-    WARN  = 0xff3d5a,  // a lapse
-    CYAN  = 0x2ad6ff,  // keys
-};
-
-enum { HEAD = 3, FOOT = 2 };  // rows around the list
-
-// a-z without the commands n, p and q, in display order.
-static char keys[] = "abcdefghijklmorstuvwxyz";
-enum { NKEYS = countof(keys) - 1 };
-
-static ptrdiff_t ulen(Str s)
-{
-    ptrdiff_t n = 0;
-    for (ptrdiff_t i = 0; i < s.len; i++) {
-        n += ((unsigned char)s.data[i] & 0xc0) != 0x80;
-    }
-    return n;
-}
-
-// The first n codepoints of s.
-static Str prefix(Str s, ptrdiff_t n)
-{
-    ptrdiff_t i = 0;
-    for (; i < s.len; i++) {
-        if (((unsigned char)s.data[i] & 0xc0) != 0x80 && n-- == 0) break;
-    }
-    return span(s.data, s.data+i);
-}
-
-// Returns the column after the text.
-static int32_t put(int32_t x, int32_t y, uintattr_t fg, uintattr_t bg, Str s)
-{
-    tb_printf(x, y, fg, bg, "%.*s", (int)s.len, s.data);
-    return x + (int32_t)ulen(s);
-}
-
 static void drawhabit(int32_t y, int32_t width, char key, Habit h)
 {
     uintattr_t tag  = MUTED;
@@ -307,13 +208,6 @@ static void drawhabit(int32_t y, int32_t width, char key, Habit h)
         int32_t x = put(7, y, fg, BG, prefix(h.name, cols-1));
         put(x, y, fg, BG, S("…"));
     }
-}
-
-static int32_t hint(int32_t x, int32_t y, Str key, Str what)
-{
-    if (x > 1) x = put(x, y, MUTED, BG, S(" · "));
-    x = put(x, y, CYAN, BG, key);
-    return put(x+1, y, DIM, BG, what);
 }
 
 // Rows that do not fit are cut off: there is no cursor to scroll by.
@@ -349,11 +243,7 @@ static void render(Day *d)
     }
 
     y++;
-    int32_t x = 1;
-    if (hs.len) {
-        char range[] = {'a', '-', keys[(hs.len<NKEYS ? hs.len : NKEYS) - 1]};
-        x = hint(x, y, span(range, range + (hs.len>1 ? 3 : 1)), S("toggle"));
-    }
+    int32_t x = keyhint(y, hs.len, S("toggle"));
     x = hint(x, y, S("p/n"), S("day"));
     hint(x, y, S("q"), S("quit"));
     tb_present();
@@ -370,30 +260,6 @@ static int32_t fail(Out *err, Str what, char *why)
     append(err, S("\n"));
     flush(err);
     return 1;
-}
-
-enum { KEY_OTHER, KEY_PREV, KEY_NEXT, KEY_QUIT, KEY_HABIT };  // KEY_HABIT+i
-
-static int32_t decode(struct tb_event ev)
-{
-    if (ev.type != TB_EVENT_KEY) return KEY_OTHER;
-    uint32_t ch = ev.ch>='A' && ev.ch<='Z' ? ev.ch+('a'-'A') : ev.ch;
-    switch (ch) {
-    case 'p': return KEY_PREV;
-    case 'n': return KEY_NEXT;
-    case 'q': return KEY_QUIT;
-    }
-    for (int32_t i = 0; ch && i < NKEYS; i++) {
-        if (ch == (unsigned char)keys[i]) return KEY_HABIT + i;
-    }
-    switch (ev.key) {
-    case TB_KEY_ARROW_LEFT:  return KEY_PREV;
-    case TB_KEY_ARROW_RIGHT: return KEY_NEXT;
-    case TB_KEY_ESC:
-    case TB_KEY_CTRL_C:
-    case TB_KEY_CTRL_D:      return KEY_QUIT;
-    }
-    return KEY_OTHER;
 }
 
 typedef struct {
@@ -429,8 +295,8 @@ static int32_t run(App *a, Arena *perm, Out *err)
                         break;
         case KEY_QUIT:  tb_shutdown();
                         return 0;
-        default:        if (key-KEY_HABIT >= d->hs.len) break;
-                        toggle(d->hs.data + key-KEY_HABIT);
+        default:        if (key < KEY_ITEM || key-KEY_ITEM >= d->hs.len) break;
+                        toggle(d->hs.data + (key-KEY_ITEM));
                         int32_t e = save(d->path, d->tmp, d->data);
                         if (e) {
                             tb_shutdown();

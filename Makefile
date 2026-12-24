@@ -12,7 +12,7 @@ ITERS   = 200000
 TB        = vendor/termbox2.h
 TB_OPTS   = -DTB_OPT_ATTR_W=32
 TB_CFLAGS = -std=c17 -O2 $(TB_OPTS) -DTB_IMPL -x c -c
-DEPS      = src/prelude.c $(TB)
+DEPS      = src/prelude.c src/tui.c $(TB)
 
 # iSH: plain i686, static musl.
 CROSS_CC = zig cc -target x86-linux-musl -mcpu=i686
