@@ -52,8 +52,8 @@ and defines its own `main`, which sets up the arenas it needs. Add `NAME` to
 
 Press a chore's letter to cycle through free (`·`), taken for today (`?`),
 done (`■`) and back to free. The first 22 chores get letters in file order,
-`a`–`z` except `n`, `p`, `q` and `r`. Case doesn't matter. A chore keeps the
-day it was taken for unless completed early, in which case it gets today.
+`a`–`z` except `n`, `p`, `q` and `r`. Case doesn't matter. Marking a chore done
+replaces its scheduled day with today, the local day when weekly started.
 
 `r` highlights a random free chore. Any key skips the animation. Once it
 stops, `enter` takes the highlighted chore, `r` rolls again and a chore's

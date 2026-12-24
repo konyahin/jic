@@ -123,7 +123,7 @@ static void cycle(Line *l, int32_t today)
                   l->day  = today;
                   break;
     case PENDING: l->kind = DONE;
-                  if (l->day > today) l->day = today;
+                  l->day  = today;
                   break;
     case DONE:    l->kind = FREE;
                   l->day  = 0;
