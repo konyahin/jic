@@ -229,6 +229,7 @@ static Loaded loadfd(Arena *a, int32_t fd)
             return r;
         }
         ptrdiff_t n = read(fd, s.data+s.len, (size_t)avail);
+        if (n < 0 && errno == EINTR) continue;  // termbox2 catches SIGWINCH
         if (n < 0) return r;
         if (!n) break;
         assert(n <= avail);
