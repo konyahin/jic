@@ -7,6 +7,7 @@ A home for small terminal utilities. Built for [iSH](https://ish.app)
 
 - `try`: scratch pad for trying out ideas.
 - `reader FILE`: pager for text files; `n` and `p` turn pages, `q` quits.
+- `weekly`: this week's chores, taken by hand or by a roll; see below.
 
 ## Build
 
@@ -33,6 +34,51 @@ if (!cellbuf_in_bounds(&global.back, x, y)) {
 A tool is `src/NAME.c`: it includes `vendor/termbox2.h`, then `prelude.c`,
 and defines its own `main`, which sets up the arenas it needs. Add `NAME` to
 `TOOLS` in the Makefile.
+
+## weekly
+
+```
+ WEEKLY  2026-W52  04/12            THU
+ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+   mon ■ reading
+ ▸     · chess
+   thu ? boxing
+   sun ? gym
+
+ enter take · r roll · q quit
+```
+
+`■` is done, `?` is taken, `·` is free. `j`/`k` or the arrows move. `enter`
+takes a free chore for today, then marks it done; `n` steps back. `r` rolls
+a random free chore, any key skips the animation. `q`, Esc, `^C` and `^D`
+quit. A chore keeps the day it was taken for, unless it is done before that
+day: then it gets today.
+
+The week file is `$WEEKLY_DIR/YYYY-Www` (ISO 8601 week), created as a copy
+of `$WEEKLY_DIR/template`. One line is one chore:
+
+```
+mon?: taken for Monday, not done yet
+tue: done on Tuesday
+anything else is a free chore
+```
+
+The template may schedule chores with `<day>?: `, but a done line in it is
+an error. Editing it changes nothing until next week.
+
+`WEEKLY_DIR` defaults to `$HOME/.local/share/weekly`; the directory must
+exist. iSH defaults to UTC, so set the timezone too; the sign is inverted,
+`UTC-3` is UTC+3:
+
+```sh
+export TZ=UTC-3
+export WEEKLY_DIR=/mnt/icloud/weekly
+```
+
+Every change is saved at once through a temporary file and `rename`, without
+`fsync`. There is no locking: the last save wins over a hand edit made
+meanwhile.
 
 ## License
 
